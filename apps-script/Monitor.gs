@@ -63,7 +63,7 @@ function doPost(e) {
     // Only groups that fully ran this time may drop checks that disappeared.
     const ran = body.complete === false ? [] : (body.groups || []).map(function (g) { return 'b:' + g; });
     processResults_(results, ran, 'browser', CONFIG.FAILS_BEFORE_ALERT_BROWSER, Date.now());
-    PropertiesService.getScriptProperties().setProperty('LAST_BROWSER_REPORT', String(Date.now()));
+    state_().setProperty('LAST_BROWSER_REPORT', String(Date.now()));
     return out({ ok: true, received: results.length });
   } finally {
     lock.releaseLock();
@@ -98,26 +98,28 @@ function testAlert() {
 }
 
 function showStatus() {
-  const all = PropertiesService.getScriptProperties().getProperties();
+  migrateState_();
+  const all = state_().getProperties();
   const rows = Object.keys(all).filter(function (k) { return k.indexOf('S|') === 0; }).sort().map(function (k) {
     const s = JSON.parse(all[k]);
-    return (s.ok ? 'OK    ' : 'FAIL  ') + s.name + (s.ok ? '' : ' – ' + s.detail);
+    return (s.ok ? 'OK    ' : 'FAIL  ') + s.name + (s.detail ? ' – ' + s.detail : '');
   });
   Logger.log(rows.length ? rows.join('\n') : 'No checks recorded yet.');
 }
 
 function muteFor2Hours() {
-  PropertiesService.getScriptProperties().setProperty('MUTE_UNTIL', String(Date.now() + 2 * 3600e3));
+  state_().setProperty('MUTE_UNTIL', String(Date.now() + 2 * 3600e3));
   Logger.log('Alerts muted for 2 hours (checks keep running).');
 }
 
 function unmute() {
-  PropertiesService.getScriptProperties().deleteProperty('MUTE_UNTIL');
+  state_().deleteProperty('MUTE_UNTIL');
   Logger.log('Alerts back on.');
 }
 
 function resetState() {
-  const props = PropertiesService.getScriptProperties();
+  migrateState_();
+  const props = state_();
   Object.keys(props.getProperties()).forEach(function (k) {
     if (k.indexOf('S|') === 0 || k === 'LAST_THIRDPARTY') props.deleteProperty(k);
   });
@@ -175,12 +177,12 @@ function collect_(results, groupsRan, now) {
   }
 
   // 3. Donorbox forms, Typeforms, Monobank jars (throttled)
-  const last = Number(prop_('LAST_THIRDPARTY') || 0);
+  const last = Number(state_().getProperty('LAST_THIRDPARTY') || 0);
   const due = now - last >= CONFIG.THIRD_PARTY_EVERY_MINUTES * 60000 - 60000;
   if (due && slugs.length) {
     checkThirdParty_(links, results);
     groupsRan.push('thirdparty');
-    PropertiesService.getScriptProperties().setProperty('LAST_THIRDPARTY', String(now));
+    state_().setProperty('LAST_THIRDPARTY', String(now));
   }
 
   // 4. Stripe
@@ -351,7 +353,8 @@ function checkSheet_(s, now) {
  * reminds while broken, and announces recoveries.
  */
 function processResults_(results, groupsRan, ns, defaultAlertAfter, now) {
-  const props = PropertiesService.getScriptProperties();
+  migrateState_();
+  const props = state_();
   const all = props.getProperties();
   const prefix = 'S|' + ns + ':';
   const events = { down: [], remind: [], up: [] };
@@ -398,7 +401,7 @@ function processResults_(results, groupsRan, ns, defaultAlertAfter, now) {
 
 function notify_(events, now) {
   if (!events.down.length && !events.remind.length && !events.up.length) return;
-  const muteUntil = Number(prop_('MUTE_UNTIL') || 0);
+  const muteUntil = Number(state_().getProperty('MUTE_UNTIL') || 0);
   if (muteUntil > now) return;
 
   const MAX = 12;
@@ -467,6 +470,28 @@ function sendAll_(subject, plainText, htmlText) {
 }
 
 // ───────────────────────── Helpers ─────────────────────────
+
+/**
+ * Check history is kept in the owner's User properties, so Project Settings →
+ * Script properties only shows your settings and keys (that page lists 50 at most).
+ */
+function state_() {
+  return PropertiesService.getUserProperties();
+}
+
+/** One-time move of check history out of Script properties (older versions kept it there). */
+function migrateState_() {
+  const sp = PropertiesService.getScriptProperties();
+  const all = sp.getProperties();
+  const old = Object.keys(all).filter(function (k) {
+    return k.indexOf('S|') === 0 || k === 'LAST_THIRDPARTY' || k === 'LAST_BROWSER_REPORT' || k === 'MUTE_UNTIL';
+  });
+  if (!old.length) return;
+  const copy = {};
+  old.forEach(function (k) { copy[k] = all[k]; });
+  state_().setProperties(copy);
+  old.forEach(function (k) { sp.deleteProperty(k); });
+}
 
 function prop_(k) {
   const v = PropertiesService.getScriptProperties().getProperty(k);
