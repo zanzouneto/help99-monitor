@@ -63,7 +63,7 @@ export async function checkCampaign(context, site, slug, typeforms) {
       .then(() => true, () => false);
     if (!loaded) return { ...base, ok: false, detail: 'Donorbox widget script did not load' };
 
-    const button = page.locator('a.donate-popup-x:visible').first();
+    const button = page.locator('a.donate-popup:visible').first();
     if (!(await button.count())) return { ...base, ok: false, detail: 'no visible Donate button' };
     await button.click();
 
